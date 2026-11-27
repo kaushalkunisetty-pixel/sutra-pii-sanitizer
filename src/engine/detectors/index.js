@@ -32,17 +32,20 @@ const PRIORITY_MAP = {
 export function detectAllEntities(text) {
   if (!text || typeof text !== 'string') return [];
 
-  // 1) Collect all raw candidate detections
-  const rawDetections = [
-    ...detectCreditCards(text),
-    ...detectAadhaar(text),
-    ...detectPAN(text),
-    ...detectEmails(text),
-    ...detectIPAddresses(text),
-    ...detectPhones(text),
-  ];
+  // 1) Collect all raw candidate detections without intermediate spread arrays
+  const rawDetections = detectCreditCards(text);
+  const aadhaar = detectAadhaar(text);
+  if (aadhaar.length > 0) rawDetections.push(...aadhaar);
+  const pan = detectPAN(text);
+  if (pan.length > 0) rawDetections.push(...pan);
+  const emails = detectEmails(text);
+  if (emails.length > 0) rawDetections.push(...emails);
+  const ips = detectIPAddresses(text);
+  if (ips.length > 0) rawDetections.push(...ips);
+  const phones = detectPhones(text);
+  if (phones.length > 0) rawDetections.push(...phones);
 
-  if (rawDetections.length === 0) return [];
+  if (rawDetections.length <= 1) return rawDetections;
 
   // 2) Sort candidates primarily by start index, then by priority descending, then by length descending
   rawDetections.sort((a, b) => {

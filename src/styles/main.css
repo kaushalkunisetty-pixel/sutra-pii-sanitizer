@@ -22,7 +22,7 @@
   
   --text-main: #f8fafc;
   --text-muted: #94a3b8;
-  --text-dim: #64748b;
+  --text-dim: #8b9bb4;
   
   --font-mono: 'JetBrains Mono', 'Fira Code', 'SF Mono', Menlo, Monaco, Consolas, monospace;
   --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
@@ -581,6 +581,7 @@ textarea.editor {
 
 textarea.editor:focus-visible {
   outline: none;
+  box-shadow: inset 0 0 0 2px var(--cyan-bright);
 }
 
 /* Highlight Backdrop (100% transparent text, zero geometry displacement) */
@@ -694,6 +695,7 @@ textarea.output-view {
 
 textarea.output-view:focus-visible {
   outline: none;
+  box-shadow: inset 0 0 0 2px var(--cyan-bright);
 }
 
 /* Toast Message */
@@ -809,5 +811,24 @@ textarea.output-view:focus-visible {
   }
   .editor-wrapper {
     min-height: 300px;
+  }
+}
+
+/* Respect user reduced-motion preferences */
+@media (prefers-reduced-motion: reduce) {
+  .pulse-dot {
+    animation: none;
+  }
+  .mode-btn,
+  .btn,
+  .filter-chip,
+  .hud-card,
+  .toggle-btn,
+  .toast {
+    transition: none;
+  }
+  .btn:hover,
+  .hud-card:hover {
+    transform: none;
   }
 }

@@ -125,6 +125,9 @@ function escapeHTML(str) {
   return str.replace(/[&<>"']/g, (ch) => HTML_ESCAPE_MAP[ch]);
 }
 
+/** Maximum annotated DOM nodes rendered in highlight/inspector views to keep large docs responsive. */
+const MAX_HIGHLIGHT_DETECTIONS = 5000;
+
 /**
  * Builds an HTML string with detected PII spans wrapped in the given tag/class format.
  * All text is HTML-escaped to prevent XSS from user-provided document content.
@@ -138,8 +141,10 @@ function buildAnnotatedHTML(text, detections, wrapFn) {
 
   const parts = [];
   let cursor = 0;
+  const limit = Math.min(detections.length, MAX_HIGHLIGHT_DETECTIONS);
 
-  for (const d of detections) {
+  for (let i = 0; i < limit; i++) {
+    const d = detections[i];
     if (d.start > cursor) {
       parts.push(escapeHTML(text.slice(cursor, d.start)));
     }
@@ -212,7 +217,9 @@ if (viewEditorBtn && viewInspectorBtn) {
   viewEditorBtn.addEventListener('click', () => {
     state.activeView = 'editor';
     viewEditorBtn.classList.add('active');
+    viewEditorBtn.setAttribute('aria-pressed', 'true');
     viewInspectorBtn.classList.remove('active');
+    viewInspectorBtn.setAttribute('aria-pressed', 'false');
     inputEditor.style.display = 'block';
     highlightOverlay.style.display = 'block';
     inspectorView.style.display = 'none';
@@ -225,7 +232,9 @@ if (viewEditorBtn && viewInspectorBtn) {
   viewInspectorBtn.addEventListener('click', () => {
     state.activeView = 'inspector';
     viewInspectorBtn.classList.add('active');
+    viewInspectorBtn.setAttribute('aria-pressed', 'true');
     viewEditorBtn.classList.remove('active');
+    viewEditorBtn.setAttribute('aria-pressed', 'false');
     inputEditor.style.display = 'none';
     highlightOverlay.style.display = 'none';
     inspectorView.style.display = 'block';
@@ -240,8 +249,12 @@ if (viewEditorBtn && viewInspectorBtn) {
 const modeButtons = document.querySelectorAll('.mode-btn');
 modeButtons.forEach((btn) => {
   btn.addEventListener('click', () => {
-    modeButtons.forEach((b) => b.classList.remove('active'));
+    modeButtons.forEach((b) => {
+      b.classList.remove('active');
+      b.setAttribute('aria-pressed', 'false');
+    });
     btn.classList.add('active');
+    btn.setAttribute('aria-pressed', 'true');
     state.mode = btn.getAttribute('data-mode');
     runSanitization({ detectionsChanged: false });
   });
@@ -254,9 +267,11 @@ document.querySelectorAll('.filter-chip').forEach((chip) => {
     if (state.enabledTypes.has(type)) {
       state.enabledTypes.delete(type);
       chip.classList.remove('active');
+      chip.setAttribute('aria-pressed', 'false');
     } else {
       state.enabledTypes.add(type);
       chip.classList.add('active');
+      chip.setAttribute('aria-pressed', 'true');
     }
     runSanitization({ detectionsChanged: true });
   });
@@ -400,8 +415,9 @@ const ALLOWED_EXTENSIONS = ['.txt', '.csv'];
  * @param {File} file
  */
 function handleIncomingFile(file) {
-  // Validate file extension
-  const ext = file.name.slice(file.name.lastIndexOf('.')).toLowerCase();
+  // Validate file extension (handle filenames without a dot safely)
+  const dotIdx = file.name.lastIndexOf('.');
+  const ext = dotIdx !== -1 ? file.name.slice(dotIdx).toLowerCase() : '';
   if (!ALLOWED_EXTENSIONS.includes(ext)) {
     showToast('Unsupported file type. Please use .txt or .csv files.');
     return;

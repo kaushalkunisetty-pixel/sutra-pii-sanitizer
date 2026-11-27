@@ -15,20 +15,47 @@ function parseCSVInternal(csvText, trackPositions) {
 
   const rows = [];
   let currentRow = [];
-  let currentCell = '';
-  let insideQuotes = false;
+  let cellParts = null; // Used only when a cell contains escaped quotes ("")
+  let chunkStart = 0;
   let cellRawStart = 0;
+  let insideQuotes = false;
   const len = csvText.length;
   let i = 0;
 
+  /** Extracts the current cell string using slice (or joined parts if escaped quotes occurred). */
+  function finishCellValue(endIdx) {
+    // Exclude opening/closing quotes when cell was quoted
+    const isQuoted = csvText[cellRawStart] === '"';
+    if (cellParts !== null) {
+      if (endIdx > chunkStart) {
+        const tail = isQuoted && endIdx > cellRawStart && csvText[endIdx - 1] === '"'
+          ? csvText.slice(chunkStart, endIdx - 1)
+          : csvText.slice(chunkStart, endIdx);
+        cellParts.push(tail);
+      } else if (isQuoted && endIdx > cellRawStart && csvText[endIdx - 1] === '"') {
+        // Closing quote immediately followed escaped quote: tail is empty, nothing extra needed
+      }
+      const val = cellParts.join('');
+      cellParts = null;
+      return val;
+    }
+    if (isQuoted) {
+      const contentStart = cellRawStart + 1;
+      const contentEnd = endIdx > contentStart && csvText[endIdx - 1] === '"' ? endIdx - 1 : endIdx;
+      return csvText.slice(contentStart, contentEnd);
+    }
+    return csvText.slice(cellRawStart, endIdx);
+  }
+
   /** Pushes the current cell onto the row (with or without position metadata). */
   function pushCell(rawEnd) {
+    const value = finishCellValue(rawEnd);
     if (trackPositions) {
       const isQuoted = csvText[cellRawStart] === '"';
       const contentStart = isQuoted ? cellRawStart + 1 : cellRawStart;
       const contentEnd = isQuoted && rawEnd > cellRawStart && csvText[rawEnd - 1] === '"' ? rawEnd - 1 : rawEnd;
       currentRow.push({
-        value: currentCell,
+        value,
         rawStart: cellRawStart,
         rawEnd,
         contentStart,
@@ -36,50 +63,51 @@ function parseCSVInternal(csvText, trackPositions) {
         isQuoted,
       });
     } else {
-      currentRow.push(currentCell);
+      currentRow.push(value);
     }
   }
 
   while (i < len) {
     const char = csvText[i];
-    const nextChar = i + 1 < len ? csvText[i + 1] : '';
 
     if (insideQuotes) {
       if (char === '"') {
-        if (nextChar === '"') {
-          currentCell += '"';
+        if (i + 1 < len && csvText[i + 1] === '"') {
+          // Escaped quote (""): flush slice up to and including first quote, skip second
+          if (cellParts === null) cellParts = [];
+          cellParts.push(csvText.slice(chunkStart, i + 1));
           i += 2;
+          chunkStart = i;
         } else {
           insideQuotes = false;
           i++;
         }
       } else {
-        currentCell += char;
         i++;
       }
     } else if (char === '"') {
       insideQuotes = true;
       i++;
+      chunkStart = i;
     } else if (char === ',') {
       pushCell(i);
-      currentCell = '';
       i++;
       cellRawStart = i;
+      chunkStart = i;
     } else if (char === '\r' || char === '\n') {
       pushCell(i);
       rows.push(currentRow);
       currentRow = [];
-      currentCell = '';
-      i += (char === '\r' && nextChar === '\n') ? 2 : 1;
+      i += (char === '\r' && i + 1 < len && csvText[i + 1] === '\n') ? 2 : 1;
       cellRawStart = i;
+      chunkStart = i;
     } else {
-      currentCell += char;
       i++;
     }
   }
 
   // Push final cell and row if content remains
-  if (currentCell !== '' || currentRow.length > 0) {
+  if (i > cellRawStart || currentRow.length > 0) {
     pushCell(i);
     rows.push(currentRow);
   }
