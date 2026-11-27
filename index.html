@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <!-- Strict Content Security Policy: Blocks all outbound network requests (connect-src 'none') without unsafe-inline scripts -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'none'; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none';">
+  <title>SUTRA // In-Browser Cybersecurity PII Sanitizer</title>
+</head>
+<body>
+  <!-- Application Header -->
+  <header class="app-header">
+    <div class="brand-section">
+      <div class="logo-badge">
+        <span>🛡️ SUTRA</span>
+      </div>
+      <div class="tagline">Client-Side Cybersecurity PII Sanitization Enclave</div>
+    </div>
+    <div class="enclave-badges">
+      <div class="badge badge-secure">
+        <span class="pulse-dot"></span>
+        LOCAL IN-BROWSER PROCESSING
+      </div>
+      <div class="badge badge-exfil">
+        <span>🔒 0 BYTES EXFILTRATED</span>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Workspace -->
+  <main class="app-main">
+    <!-- Operations Control Bar -->
+    <section class="control-bar">
+      <!-- Mode Selection -->
+      <div class="control-group">
+        <span class="control-label">Redaction Mode:</span>
+        <div class="mode-selector">
+          <button class="mode-btn active" data-mode="FULL_MASK">Full Mask</button>
+          <button class="mode-btn" data-mode="PARTIAL_MASK">Partial Mask</button>
+          <button class="mode-btn" data-mode="PSEUDONYMIZE">Consistent Pseudonym</button>
+        </div>
+      </div>
+
+      <!-- Detection Filter Chips -->
+      <div class="control-group">
+        <span class="control-label">Detectors:</span>
+        <div class="category-filters">
+          <div class="filter-chip chip-card active" data-type="CREDIT_CARD">
+            <span class="chip-dot"></span> Cards (Luhn)
+          </div>
+          <div class="filter-chip chip-aadhaar active" data-type="AADHAAR">
+            <span class="chip-dot"></span> Aadhaar (Verhoeff)
+          </div>
+          <div class="filter-chip chip-pan active" data-type="PAN">
+            <span class="chip-dot"></span> PAN (Tax ID)
+          </div>
+          <div class="filter-chip chip-email active" data-type="EMAIL">
+            <span class="chip-dot"></span> Email
+          </div>
+          <div class="filter-chip chip-phone active" data-type="PHONE">
+            <span class="chip-dot"></span> Phone
+          </div>
+          <div class="filter-chip chip-ip active" data-type="IP_ADDRESS">
+            <span class="chip-dot"></span> IP (v4/v6)
+          </div>
+        </div>
+      </div>
+
+      <!-- Action Tools -->
+      <div class="control-group">
+        <button id="loadSampleBtn" class="btn btn-primary" title="Load synthetic cybersecurity incident log">
+          ⚡ Incident Sample
+        </button>
+        <button id="loadCsvBtn" class="btn" title="Load synthetic customer data CSV">
+          📊 CSV Sample
+        </button>
+        <button id="uploadBtn" class="btn" title="Upload local TXT or CSV file">
+          📁 Upload File
+        </button>
+        <button id="clearBtn" class="btn" title="Clear current editor contents">
+          🗑️ Clear
+        </button>
+        <input type="file" id="fileInput" accept=".txt,.csv" style="display: none;">
+      </div>
+    </section>
+
+    <!-- Real Entity Telemetry HUD -->
+    <section class="telemetry-hud">
+      <div class="hud-card" style="--card-accent: var(--cyan-bright);">
+        <div class="hud-label">Total Detections</div>
+        <div class="hud-value" id="totalEntitiesCount">0</div>
+        <div class="hud-sub">Active in document</div>
+      </div>
+      <div class="hud-card" style="--card-accent: var(--rose-danger);">
+        <div class="hud-label">Cards (Luhn)</div>
+        <div class="hud-value" id="cardCount">0</div>
+        <div class="hud-sub">Mod-10 verified</div>
+      </div>
+      <div class="hud-card" style="--card-accent: var(--amber-warn);">
+        <div class="hud-label">Aadhaar (ID)</div>
+        <div class="hud-value" id="aadhaarCount">0</div>
+        <div class="hud-sub">Verhoeff verified</div>
+      </div>
+      <div class="hud-card" style="--card-accent: var(--purple-accent);">
+        <div class="hud-label">PAN (Tax ID)</div>
+        <div class="hud-value" id="panCount">0</div>
+        <div class="hud-sub">Status verified</div>
+      </div>
+      <div class="hud-card" style="--card-accent: var(--emerald-safe);">
+        <div class="hud-label">Email Addresses</div>
+        <div class="hud-value" id="emailCount">0</div>
+        <div class="hud-sub">RFC boundary filtered</div>
+      </div>
+      <div class="hud-card" style="--card-accent: var(--blue-info);">
+        <div class="hud-label">Phone Numbers</div>
+        <div class="hud-value" id="phoneCount">0</div>
+        <div class="hud-sub">Intl &amp; Indian format</div>
+      </div>
+      <div class="hud-card" style="--card-accent: var(--cyan-primary);">
+        <div class="hud-label">IP Addresses</div>
+        <div class="hud-value" id="ipCount">0</div>
+        <div class="hud-sub">IPv4 &amp; IPv6 endpoints</div>
+      </div>
+    </section>
+
+    <!-- Dual Workspace Grid -->
+    <section class="workspace-grid">
+      <!-- Left: Ingestion / Original Document -->
+      <div class="workspace-panel">
+        <div class="panel-header">
+          <div class="panel-title">
+            <span>📡 Ingestion (Original Stream)</span>
+          </div>
+          <div class="panel-actions">
+            <div class="view-toggle">
+              <button id="viewEditorBtn" class="toggle-btn active" title="Direct raw text editor">✏️ Edit</button>
+              <button id="viewInspectorBtn" class="toggle-btn" title="Formatted entity inspection view">🔍 Inspect</button>
+            </div>
+          </div>
+        </div>
+        <div class="editor-wrapper">
+          <div id="highlightOverlay" class="highlight-overlay editor-shared"></div>
+          <textarea id="inputEditor" class="editor editor-shared" placeholder="Paste security logs, incident reports, or tabular CSV data here..." spellcheck="false"></textarea>
+          <div id="inspectorView" class="inspector-view editor-shared" style="display: none;"></div>
+        </div>
+      </div>
+
+      <!-- Right: Redacted Enclave Output -->
+      <div class="workspace-panel">
+        <div class="panel-header">
+          <div class="panel-title">
+            <span>🛡️ Sanitized Enclave Output</span>
+          </div>
+          <div class="panel-actions">
+            <button id="copyBtn" class="btn" title="Copy sanitized output to clipboard">
+              📋 Copy
+            </button>
+            <button id="downloadBtn" class="btn btn-primary" title="Download sanitized file">
+              💾 Download File
+            </button>
+          </div>
+        </div>
+        <div class="editor-wrapper">
+          <textarea id="outputView" class="output-view editor-shared" readonly placeholder="Sanitized output will stream here in real time..." spellcheck="false"></textarea>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Drag and Drop Overlay -->
+  <div id="dropzoneOverlay" class="dropzone-overlay">
+    <div class="dropzone-text">Drop TXT or CSV file here to sanitize locally</div>
+  </div>
+
+  <!-- Notification Toast -->
+  <div id="toast" class="toast">Action completed</div>
+
+  <!-- Application Entry Script -->
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
