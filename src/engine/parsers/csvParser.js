@@ -4,20 +4,41 @@
  */
 
 /**
- * Parses raw CSV text into a 2D array of rows and cells.
- * Correctly handles quotes, escaped quotes (""), and commas within quotes.
+ * Internal CSV parser that handles both value-only and position-tracking modes.
+ * Correctly handles quotes, escaped quotes (""), commas within quotes, and CRLF/LF/CR line endings.
  * @param {string} csvText
- * @returns {string[][]}
+ * @param {boolean} trackPositions - When true, returns cells as position-metadata objects
+ * @returns {Array}
  */
-export function parseCSV(csvText) {
+function parseCSVInternal(csvText, trackPositions) {
   if (!csvText || typeof csvText !== 'string') return [];
 
   const rows = [];
   let currentRow = [];
   let currentCell = '';
   let insideQuotes = false;
-  let i = 0;
+  let cellRawStart = 0;
   const len = csvText.length;
+  let i = 0;
+
+  /** Pushes the current cell onto the row (with or without position metadata). */
+  function pushCell(rawEnd) {
+    if (trackPositions) {
+      const isQuoted = csvText[cellRawStart] === '"';
+      const contentStart = isQuoted ? cellRawStart + 1 : cellRawStart;
+      const contentEnd = isQuoted && rawEnd > cellRawStart && csvText[rawEnd - 1] === '"' ? rawEnd - 1 : rawEnd;
+      currentRow.push({
+        value: currentCell,
+        rawStart: cellRawStart,
+        rawEnd,
+        contentStart,
+        contentEnd,
+        isQuoted,
+      });
+    } else {
+      currentRow.push(currentCell);
+    }
+  }
 
   while (i < len) {
     const char = csvText[i];
@@ -26,69 +47,53 @@ export function parseCSV(csvText) {
     if (insideQuotes) {
       if (char === '"') {
         if (nextChar === '"') {
-          // Escaped quote: ""
           currentCell += '"';
           i += 2;
-          continue;
         } else {
-          // Closing quote
           insideQuotes = false;
           i++;
-          continue;
         }
       } else {
         currentCell += char;
         i++;
-        continue;
       }
+    } else if (char === '"') {
+      insideQuotes = true;
+      i++;
+    } else if (char === ',') {
+      pushCell(i);
+      currentCell = '';
+      i++;
+      cellRawStart = i;
+    } else if (char === '\r' || char === '\n') {
+      pushCell(i);
+      rows.push(currentRow);
+      currentRow = [];
+      currentCell = '';
+      i += (char === '\r' && nextChar === '\n') ? 2 : 1;
+      cellRawStart = i;
     } else {
-      if (char === '"') {
-        insideQuotes = true;
-        i++;
-        continue;
-      } else if (char === ',') {
-        currentRow.push(currentCell);
-        currentCell = '';
-        i++;
-        continue;
-      } else if (char === '\r') {
-        if (nextChar === '\n') {
-          currentRow.push(currentCell);
-          rows.push(currentRow);
-          currentRow = [];
-          currentCell = '';
-          i += 2;
-          continue;
-        } else {
-          currentRow.push(currentCell);
-          rows.push(currentRow);
-          currentRow = [];
-          currentCell = '';
-          i++;
-          continue;
-        }
-      } else if (char === '\n') {
-        currentRow.push(currentCell);
-        rows.push(currentRow);
-        currentRow = [];
-        currentCell = '';
-        i++;
-        continue;
-      } else {
-        currentCell += char;
-        i++;
-        continue;
-      }
+      currentCell += char;
+      i++;
     }
   }
 
-  // Push final cell and row if not empty
+  // Push final cell and row if content remains
   if (currentCell !== '' || currentRow.length > 0) {
-    currentRow.push(currentCell);
+    pushCell(i);
     rows.push(currentRow);
   }
 
   return rows;
+}
+
+/**
+ * Parses raw CSV text into a 2D array of string values.
+ * @param {string} csvText
+ * @returns {string[][]}
+ */
+export function parseCSV(csvText) {
+  return parseCSVInternal(csvText, false);
 }
 
 /**
@@ -98,99 +103,7 @@ export function parseCSV(csvText) {
  * @returns {Array<Array<{value: string, rawStart: number, rawEnd: number, contentStart: number, contentEnd: number, isQuoted: boolean}>>}
  */
 export function parseCSVWithPositions(csvText) {
-  if (!csvText || typeof csvText !== 'string') return [];
-
-  const rows = [];
-  let currentRow = [];
-  let currentCell = '';
-  let insideQuotes = false;
-  let cellRawStart = 0;
-  let len = csvText.length;
-  let i = 0;
-
-  while (i < len) {
-    const char = csvText[i];
-    const nextChar = i + 1 < len ? csvText[i + 1] : '';
-
-    if (insideQuotes) {
-      if (char === '"') {
-        if (nextChar === '"') {
-          currentCell += '"';
-          i += 2;
-        } else {
-          insideQuotes = false;
-          i++;
-        }
-      } else {
-        currentCell += char;
-        i++;
-      }
-    } else {
-      if (char === '"') {
-        insideQuotes = true;
-        i++;
-      } else if (char === ',') {
-        const rawEnd = i;
-        const isQuoted = csvText[cellRawStart] === '"';
-        const contentStart = isQuoted ? cellRawStart + 1 : cellRawStart;
-        const contentEnd = isQuoted && rawEnd > cellRawStart && csvText[rawEnd - 1] === '"' ? rawEnd - 1 : rawEnd;
-        currentRow.push({
-          value: currentCell,
-          rawStart: cellRawStart,
-          rawEnd,
-          contentStart,
-          contentEnd,
-          isQuoted,
-        });
-        currentCell = '';
-        i++;
-        cellRawStart = i;
-      } else if (char === '\r' || char === '\n') {
-        const rawEnd = i;
-        const isQuoted = csvText[cellRawStart] === '"';
-        const contentStart = isQuoted ? cellRawStart + 1 : cellRawStart;
-        const contentEnd = isQuoted && rawEnd > cellRawStart && csvText[rawEnd - 1] === '"' ? rawEnd - 1 : rawEnd;
-        currentRow.push({
-          value: currentCell,
-          rawStart: cellRawStart,
-          rawEnd,
-          contentStart,
-          contentEnd,
-          isQuoted,
-        });
-        rows.push(currentRow);
-        currentRow = [];
-        currentCell = '';
-        if (char === '\r' && nextChar === '\n') {
-          i += 2;
-        } else {
-          i++;
-        }
-        cellRawStart = i;
-      } else {
-        currentCell += char;
-        i++;
-      }
-    }
-  }
-
-  if (currentCell !== '' || currentRow.length > 0) {
-    const rawEnd = i;
-    const isQuoted = csvText[cellRawStart] === '"';
-    const contentStart = isQuoted ? cellRawStart + 1 : cellRawStart;
-    const contentEnd = isQuoted && rawEnd > cellRawStart && csvText[rawEnd - 1] === '"' ? rawEnd - 1 : rawEnd;
-    currentRow.push({
-      value: currentCell,
-      rawStart: cellRawStart,
-      rawEnd,
-      contentStart,
-      contentEnd,
-      isQuoted,
-    });
-    rows.push(currentRow);
-  }
-
-  return rows;
+  return parseCSVInternal(csvText, true);
 }
 
 /**

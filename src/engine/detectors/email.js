@@ -29,12 +29,11 @@ export function detectEmails(text) {
     const rawValue = match[0];
 
     // Exclude trailing punctuation often caught in sentences (e.g. "email me at user@test.com.")
-    let clean = rawValue;
     let endOffset = 0;
-    while (clean.length > 0 && /[.,;:!?)\]}>]$/.test(clean)) {
-      clean = clean.slice(0, -1);
+    while (endOffset < rawValue.length && /[.,;:!?)\]}>]/.test(rawValue[rawValue.length - 1 - endOffset])) {
       endOffset++;
     }
+    const clean = endOffset > 0 ? rawValue.slice(0, rawValue.length - endOffset) : rawValue;
 
     if (validateEmail(clean)) {
       results.push({

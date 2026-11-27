@@ -35,24 +35,16 @@ export function maskCreditCard(raw) {
   const last4 = digitsOnly.slice(-4);
 
   // If formatted with spaces or hyphens, preserve group structure
-  if (raw.includes('-')) {
-    const parts = raw.split('-');
+  const separator = raw.includes('-') ? '-' : raw.includes(' ') ? ' ' : null;
+  if (separator) {
+    const parts = raw.split(separator);
     const maskedParts = parts.map((part, idx) => {
       if (idx === parts.length - 1) {
         return part.length > 4 ? '*'.repeat(part.length - 4) + last4 : last4;
       }
       return '*'.repeat(part.length);
     });
-    return maskedParts.join('-');
-  } else if (raw.includes(' ')) {
-    const parts = raw.split(' ');
-    const maskedParts = parts.map((part, idx) => {
-      if (idx === parts.length - 1) {
-        return part.length > 4 ? '*'.repeat(part.length - 4) + last4 : last4;
-      }
-      return '*'.repeat(part.length);
-    });
-    return maskedParts.join(' ');
+    return maskedParts.join(separator);
   }
 
   // Continuous digits

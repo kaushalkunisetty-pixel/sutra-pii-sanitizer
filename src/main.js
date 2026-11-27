@@ -1,6 +1,6 @@
 import './styles/main.css';
 import { ENTITY_TYPES, SANITIZATION_MODES } from './engine/constants.js';
-import { sanitizeText, sanitizeCSV } from './engine/pipeline.js';
+import { analyzeText, redactTextAnalysis, analyzeCSV, redactCSVAnalysis } from './engine/pipeline.js';
 import { Pseudonymizer } from './engine/sanitizers/pseudonymizer.js';
 import { SYNTHETIC_INCIDENT_SAMPLE, SYNTHETIC_CSV_SAMPLE } from './samples/cyberIncident.js';
 
@@ -13,6 +13,13 @@ const state = {
   fileName: 'sanitized_document.txt',
   lastResult: null,
   activeView: 'editor', // 'editor' | 'inspector'
+  // Cached detection/parse state to avoid re-running detectors on mode/filter changes
+  cachedContent: null,
+  cachedFormat: null,
+  cachedAnalysis: null,
+  // Dirty flags for lazy rendering of hidden views
+  highlightsDirty: false,
+  inspectorDirty: false,
 };
 
 // DOM Elements
@@ -36,58 +43,114 @@ const toastEl = document.getElementById('toast');
 const dropzoneOverlay = document.getElementById('dropzoneOverlay');
 
 /**
- * Executes sanitization on current input and updates HUD & views.
+ * Executes sanitization on current input and updates HUD & visible views.
+ * Reuses cached detection/CSV analysis when input content and format are unchanged.
+ * @param {object} [opts]
+ * @param {boolean} [opts.detectionsChanged=true] - False when only redaction mode changed
  */
-function runSanitization() {
+function runSanitization({ detectionsChanged = true } = {}) {
   const content = inputEditor.value;
 
   if (!content) {
+    state.cachedContent = null;
+    state.cachedFormat = null;
+    state.cachedAnalysis = null;
+    state.lastResult = null;
+    state.highlightsDirty = false;
+    state.inspectorDirty = false;
     outputView.value = '';
-    highlightOverlay.innerHTML = '';
+    if (highlightOverlay) highlightOverlay.innerHTML = '';
     if (inspectorView) inspectorView.innerHTML = '<span style="color: var(--text-dim);">No document loaded.</span>';
     updateCounters({
       totalEntities: 0,
-      counts: Object.values(ENTITY_TYPES).reduce((acc, t) => ({ ...acc, [t]: 0 }), {}),
+      counts: Object.values(ENTITY_TYPES).reduce((a, t) => ({ ...a, [t]: 0 }), {}),
     });
     return;
   }
 
-  let result;
-  if (state.currentFormat === 'csv') {
-    result = sanitizeCSV(content, {
-      mode: state.mode,
-      enabledTypes: state.enabledTypes,
-      pseudonymizer: state.pseudonymizer,
-    });
-    renderHighlights(content, result.detections);
-    renderInspector(content, result.detections);
-  } else {
-    result = sanitizeText(content, {
-      mode: state.mode,
-      enabledTypes: state.enabledTypes,
-      pseudonymizer: state.pseudonymizer,
-    });
-    renderHighlights(content, result.detections);
-    renderInspector(content, result.detections);
+  const isCacheValid =
+    state.cachedAnalysis !== null &&
+    state.cachedContent === content &&
+    state.cachedFormat === state.currentFormat;
+
+  if (!isCacheValid) {
+    state.cachedContent = content;
+    state.cachedFormat = state.currentFormat;
+    state.cachedAnalysis =
+      state.currentFormat === 'csv' ? analyzeCSV(content) : analyzeText(content);
   }
+
+  const options = {
+    mode: state.mode,
+    enabledTypes: state.enabledTypes,
+    pseudonymizer: state.pseudonymizer,
+  };
+
+  const result =
+    state.currentFormat === 'csv'
+      ? redactCSVAnalysis(state.cachedAnalysis, options)
+      : redactTextAnalysis(state.cachedAnalysis, options);
 
   state.lastResult = result;
   outputView.value = result.sanitized;
   updateCounters(result);
+
+  if (detectionsChanged || !isCacheValid) {
+    if (state.activeView === 'editor') {
+      renderHighlights(content, result.detections);
+      state.highlightsDirty = false;
+      state.inspectorDirty = true;
+    } else {
+      renderInspector(content, result.detections);
+      state.inspectorDirty = false;
+      state.highlightsDirty = true;
+    }
+  }
 }
 
+const HTML_ESCAPE_MAP = {
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&#039;',
+};
+
 /**
- * Escapes HTML characters for safe highlight rendering.
+ * Escapes HTML characters in a single pass for safe highlight rendering.
  * @param {string} str
  * @returns {string}
  */
 function escapeHTML(str) {
-  return str
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#039;');
+  return str.replace(/[&<>"']/g, (ch) => HTML_ESCAPE_MAP[ch]);
+}
+
+/**
+ * Builds an HTML string with detected PII spans wrapped in the given tag/class format.
+ * All text is HTML-escaped to prevent XSS from user-provided document content.
+ * @param {string} text - Original document text
+ * @param {Array} detections - Sorted detection objects with start/end/type/value
+ * @param {function} wrapFn - (escapedValue, detection) => HTML string for each detection
+ * @returns {string} Safe HTML
+ */
+function buildAnnotatedHTML(text, detections, wrapFn) {
+  if (!detections || detections.length === 0) return escapeHTML(text);
+
+  const parts = [];
+  let cursor = 0;
+
+  for (const d of detections) {
+    if (d.start > cursor) {
+      parts.push(escapeHTML(text.slice(cursor, d.start)));
+    }
+    parts.push(wrapFn(escapeHTML(d.value), d));
+    cursor = d.end;
+  }
+
+  if (cursor < text.length) {
+    parts.push(escapeHTML(text.slice(cursor)));
+  }
+  return parts.join('');
 }
 
 /**
@@ -97,25 +160,10 @@ function escapeHTML(str) {
  */
 function renderHighlights(text, detections) {
   if (!highlightOverlay) return;
-
-  if (!detections || detections.length === 0) {
-    highlightOverlay.innerHTML = escapeHTML(text);
-    return;
-  }
-
-  let html = '';
-  let cursor = 0;
-
-  for (const d of detections) {
-    html += escapeHTML(text.slice(cursor, d.start));
+  highlightOverlay.innerHTML = buildAnnotatedHTML(text, detections, (escaped, d) => {
     const tagClass = `pii-tag pii-tag-${d.type.toLowerCase()}`;
-    const escapedValue = escapeHTML(d.value);
-    html += `<mark class="${tagClass}">${escapedValue}</mark>`;
-    cursor = d.end;
-  }
-
-  html += escapeHTML(text.slice(cursor));
-  highlightOverlay.innerHTML = html;
+    return `<mark class="${tagClass}">${escaped}</mark>`;
+  });
 }
 
 /**
@@ -123,25 +171,10 @@ function renderHighlights(text, detections) {
  */
 function renderInspector(text, detections) {
   if (!inspectorView) return;
-
-  if (!detections || detections.length === 0) {
-    inspectorView.innerHTML = escapeHTML(text);
-    return;
-  }
-
-  let html = '';
-  let cursor = 0;
-
-  for (const d of detections) {
-    html += escapeHTML(text.slice(cursor, d.start));
+  inspectorView.innerHTML = buildAnnotatedHTML(text, detections, (escaped, d) => {
     const badgeClass = `inspector-badge inspector-badge-${d.type.toLowerCase()}`;
-    const escapedValue = escapeHTML(d.value);
-    html += `<span class="${badgeClass}"><span class="inspector-type">${d.type}</span> ${escapedValue}</span>`;
-    cursor = d.end;
-  }
-
-  html += escapeHTML(text.slice(cursor));
-  inspectorView.innerHTML = html;
+    return `<span class="${badgeClass}"><span class="inspector-type">${d.type}</span> ${escaped}</span>`;
+  });
 }
 
 /**
@@ -157,20 +190,24 @@ function updateCounters(result) {
   if (ipCount) ipCount.textContent = result.counts[ENTITY_TYPES.IP_ADDRESS] || 0;
 }
 
+let toastTimer = null;
+
 /**
  * Displays a temporary toast notification.
  * @param {string} message
  */
 function showToast(message) {
   if (!toastEl) return;
+  if (toastTimer) clearTimeout(toastTimer);
   toastEl.textContent = message;
   toastEl.classList.add('show');
-  setTimeout(() => {
+  toastTimer = setTimeout(() => {
     toastEl.classList.remove('show');
+    toastTimer = null;
   }, 2500);
 }
 
-// Ingestion View Toggle (Editor vs Inspector)
+// Ingestion View Toggle (Editor vs Inspector) with lazy rendering of hidden view
 if (viewEditorBtn && viewInspectorBtn) {
   viewEditorBtn.addEventListener('click', () => {
     state.activeView = 'editor';
@@ -179,6 +216,10 @@ if (viewEditorBtn && viewInspectorBtn) {
     inputEditor.style.display = 'block';
     highlightOverlay.style.display = 'block';
     inspectorView.style.display = 'none';
+    if (state.highlightsDirty && state.lastResult) {
+      renderHighlights(inputEditor.value, state.lastResult.detections);
+      state.highlightsDirty = false;
+    }
   });
 
   viewInspectorBtn.addEventListener('click', () => {
@@ -188,20 +229,25 @@ if (viewEditorBtn && viewInspectorBtn) {
     inputEditor.style.display = 'none';
     highlightOverlay.style.display = 'none';
     inspectorView.style.display = 'block';
+    if (state.inspectorDirty && state.lastResult) {
+      renderInspector(inputEditor.value, state.lastResult.detections);
+      state.inspectorDirty = false;
+    }
   });
 }
 
-// Mode Selection Event Listeners
-document.querySelectorAll('.mode-btn').forEach((btn) => {
+// Mode Selection Event Listeners (detections unchanged, skip overlay/inspector re-render)
+const modeButtons = document.querySelectorAll('.mode-btn');
+modeButtons.forEach((btn) => {
   btn.addEventListener('click', () => {
-    document.querySelectorAll('.mode-btn').forEach((b) => b.classList.remove('active'));
+    modeButtons.forEach((b) => b.classList.remove('active'));
     btn.classList.add('active');
     state.mode = btn.getAttribute('data-mode');
-    runSanitization();
+    runSanitization({ detectionsChanged: false });
   });
 });
 
-// Category Filter Chip Listeners
+// Category Filter Chip Listeners (reuses cached detections, skips regex/CSV re-parsing)
 document.querySelectorAll('.filter-chip').forEach((chip) => {
   chip.addEventListener('click', () => {
     const type = chip.getAttribute('data-type');
@@ -212,14 +258,19 @@ document.querySelectorAll('.filter-chip').forEach((chip) => {
       state.enabledTypes.add(type);
       chip.classList.add('active');
     }
-    runSanitization();
+    runSanitization({ detectionsChanged: true });
   });
 });
 
-// Input Editor Event Listeners
+// Input Editor Event Listeners (debounced slightly to coalesce rapid keystrokes on large docs)
+let inputDebounceTimer = null;
 if (inputEditor) {
   inputEditor.addEventListener('input', () => {
-    runSanitization();
+    if (inputDebounceTimer) clearTimeout(inputDebounceTimer);
+    inputDebounceTimer = setTimeout(() => {
+      inputDebounceTimer = null;
+      runSanitization();
+    }, 50);
   });
 
   // Synchronized scrolling across editor, overlay, and output
@@ -337,17 +388,40 @@ if (uploadBtn && fileInput) {
   });
 }
 
+/** Maximum file size for in-browser processing (10 MB). */
+const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024;
+
+/** Allowed file extensions for upload. */
+const ALLOWED_EXTENSIONS = ['.txt', '.csv'];
+
 /**
  * Processes an uploaded or dropped file completely in-browser via FileReader.
+ * Validates file type and size before reading to prevent browser freezes.
  * @param {File} file
  */
 function handleIncomingFile(file) {
-  const isCSV = file.name.endsWith('.csv');
+  // Validate file extension
+  const ext = file.name.slice(file.name.lastIndexOf('.')).toLowerCase();
+  if (!ALLOWED_EXTENSIONS.includes(ext)) {
+    showToast('Unsupported file type. Please use .txt or .csv files.');
+    return;
+  }
+
+  // Validate file size to prevent browser freezing on very large files
+  if (file.size > MAX_FILE_SIZE_BYTES) {
+    showToast('File exceeds 10 MB limit. Please use a smaller file.');
+    return;
+  }
+
+  const isCSV = ext === '.csv';
   state.currentFormat = isCSV ? 'csv' : 'text';
   state.fileName = file.name.replace(/\.[^/.]+$/, '') + '_sanitized.' + (isCSV ? 'csv' : 'txt');
   state.pseudonymizer.reset();
 
   const reader = new FileReader();
+  reader.onerror = () => {
+    showToast('Failed to read file. Please try again.');
+  };
   reader.onload = (event) => {
     inputEditor.value = event.target?.result || '';
     runSanitization();

@@ -5,6 +5,134 @@ import { applyPartialMask } from './sanitizers/partialMask.js';
 import { Pseudonymizer } from './sanitizers/pseudonymizer.js';
 import { parseCSVWithPositions, serializeCSV } from './parsers/csvParser.js';
 
+/** Returns a zero-initialised counts object for all entity types. */
+function emptyCountsMap() {
+  return Object.values(ENTITY_TYPES).reduce((acc, t) => ({ ...acc, [t]: 0 }), {});
+}
+
+/**
+ * Counts occurrences of double-quote characters in str[from..to) without allocating slices or arrays.
+ * @param {string} str
+ * @param {number} from
+ * @param {number} to
+ * @returns {number}
+ */
+function countQuotes(str, from, to) {
+  let count = 0;
+  let pos = str.indexOf('"', from);
+  while (pos !== -1 && pos < to) {
+    count++;
+    pos = str.indexOf('"', pos + 1);
+  }
+  return count;
+}
+
+/**
+ * Builds a sanitized string by replacing active detection spans according to the selected mode.
+ * @param {string} text
+ * @param {Array} activeDetections
+ * @param {string} mode
+ * @param {Pseudonymizer} pseudonymizer
+ * @returns {string}
+ */
+function buildSanitizedText(text, activeDetections, mode, pseudonymizer) {
+  if (activeDetections.length === 0) return text;
+
+  const parts = [];
+  let cursor = 0;
+
+  for (const entity of activeDetections) {
+    if (entity.start > cursor) {
+      parts.push(text.slice(cursor, entity.start));
+    }
+
+    if (mode === SANITIZATION_MODES.PARTIAL_MASK) {
+      parts.push(applyPartialMask(entity));
+    } else if (mode === SANITIZATION_MODES.PSEUDONYMIZE) {
+      parts.push(pseudonymizer.getPseudonym(entity));
+    } else {
+      parts.push(applyFullMask(entity));
+    }
+
+    cursor = entity.end;
+  }
+
+  if (cursor < text.length) {
+    parts.push(text.slice(cursor));
+  }
+
+  return parts.join('');
+}
+
+/**
+ * Runs PII detection once on plain text and returns reusable analysis data.
+ * @param {string} text
+ * @returns {{ original: string, allDetections: Array }}
+ */
+export function analyzeText(text) {
+  if (!text || typeof text !== 'string') {
+    return { original: '', allDetections: [] };
+  }
+  return {
+    original: text,
+    allDetections: detectAllEntities(text),
+  };
+}
+
+/**
+ * Applies filtering and redaction to a pre-analyzed text result without re-running detectors.
+ * @param {{ original: string, allDetections: Array }} analysis
+ * @param {object} [options]
+ * @returns {{
+ *   original: string,
+ *   sanitized: string,
+ *   detections: Array<{type: string, value: string, start: number, end: number, normalized: string}>,
+ *   counts: Record<string, number>,
+ *   totalEntities: number,
+ *   mode: string
+ * }}
+ */
+export function redactTextAnalysis(analysis, options = {}) {
+  const {
+    mode = SANITIZATION_MODES.FULL_MASK,
+    enabledTypes = new Set(Object.values(ENTITY_TYPES)),
+    pseudonymizer = new Pseudonymizer(),
+  } = options;
+
+  const { original, allDetections } = analysis;
+  const counts = emptyCountsMap();
+
+  if (!original) {
+    return {
+      original: '',
+      sanitized: '',
+      detections: [],
+      counts,
+      totalEntities: 0,
+      mode,
+    };
+  }
+
+  const activeDetections = enabledTypes.size === Object.keys(ENTITY_TYPES).length
+    ? allDetections
+    : allDetections.filter((d) => enabledTypes.has(d.type));
+
+  for (const detection of activeDetections) {
+    counts[detection.type] = (counts[detection.type] || 0) + 1;
+  }
+
+  const sanitized = buildSanitizedText(original, activeDetections, mode, pseudonymizer);
+
+  return {
+    original,
+    sanitized,
+    detections: activeDetections,
+    counts,
+    totalEntities: activeDetections.length,
+    mode,
+  };
+}
+
 /**
  * Sanitizes a single plain text string.
  * @param {string} text - Input text
@@ -22,66 +150,139 @@ import { parseCSVWithPositions, serializeCSV } from './parsers/csvParser.js';
  * }}
  */
 export function sanitizeText(text, options = {}) {
+  return redactTextAnalysis(analyzeText(text), options);
+}
+
+/**
+ * Parses CSV once and runs PII detection on all non-header cells, returning reusable analysis data.
+ * @param {string} csvContent
+ * @param {boolean} [hasHeader=true]
+ * @returns {{ original: string, parsedRows: Array, rowAnalyses: Array }}
+ */
+export function analyzeCSV(csvContent, hasHeader = true) {
+  if (!csvContent || typeof csvContent !== 'string') {
+    return { original: '', parsedRows: [], rowAnalyses: [] };
+  }
+
+  const parsedRows = parseCSVWithPositions(csvContent);
+  if (parsedRows.length === 0) {
+    return { original: csvContent, parsedRows: [], rowAnalyses: [] };
+  }
+
+  const rowAnalyses = [];
+  for (let r = 0; r < parsedRows.length; r++) {
+    const row = parsedRows[r];
+    if (r === 0 && hasHeader) {
+      rowAnalyses.push({ isHeader: true, cells: row.map((cell) => cell.value) });
+      continue;
+    }
+
+    const cellEntries = [];
+    for (let c = 0; c < row.length; c++) {
+      const cell = row[c];
+      const cellText = cell.value;
+      // Skip detection on empty or < 3 char cells (shortest possible PII is 3-char IPv6 '::1')
+      const rawDetections = cellText.length >= 3 ? detectAllEntities(cellText) : [];
+      const mappedDetections = rawDetections.map((d) => {
+        const quotesBefore = cell.isQuoted ? countQuotes(cellText, 0, d.start) : 0;
+        const absStart = cell.contentStart + d.start + quotesBefore;
+        const quotesInside = cell.isQuoted ? countQuotes(cellText, d.start, d.end) : 0;
+        const absEnd = absStart + (d.end - d.start) + quotesInside;
+        return {
+          cellDetection: d,
+          absDetection: {
+            ...d,
+            start: absStart,
+            end: absEnd,
+            row: r,
+            col: c,
+          },
+        };
+      });
+      cellEntries.push({ value: cellText, detections: mappedDetections });
+    }
+    rowAnalyses.push({ isHeader: false, cells: cellEntries });
+  }
+
+  return { original: csvContent, parsedRows, rowAnalyses };
+}
+
+/**
+ * Applies filtering, redaction, and CSV serialization to a pre-analyzed CSV result.
+ * @param {{ original: string, parsedRows: Array, rowAnalyses: Array }} analysis
+ * @param {object} [options]
+ * @returns {{
+ *   original: string,
+ *   sanitized: string,
+ *   detections: Array<{type: string, value: string, start: number, end: number, row: number, col: number}>,
+ *   counts: Record<string, number>,
+ *   totalEntities: number,
+ *   mode: string
+ * }}
+ */
+export function redactCSVAnalysis(analysis, options = {}) {
   const {
     mode = SANITIZATION_MODES.FULL_MASK,
     enabledTypes = new Set(Object.values(ENTITY_TYPES)),
     pseudonymizer = new Pseudonymizer(),
   } = options;
 
-  if (!text || typeof text !== 'string') {
+  const { original, rowAnalyses } = analysis;
+  const counts = emptyCountsMap();
+
+  if (!original || rowAnalyses.length === 0) {
     return {
-      original: '',
+      original: original || '',
       sanitized: '',
       detections: [],
-      counts: Object.values(ENTITY_TYPES).reduce((acc, t) => ({ ...acc, [t]: 0 }), {}),
+      counts,
       totalEntities: 0,
       mode,
     };
   }
 
-  // 1) Detect all entities
-  const allDetections = detectAllEntities(text);
+  const allDetections = [];
+  const sanitizedRows = [];
+  const allTypesEnabled = enabledTypes.size === Object.keys(ENTITY_TYPES).length;
 
-  // 2) Filter by enabled types
-  const activeDetections = allDetections.filter((d) => enabledTypes.has(d.type));
-
-  // 3) Calculate real entity counts
-  const counts = Object.values(ENTITY_TYPES).reduce((acc, t) => ({ ...acc, [t]: 0 }), {});
-  for (const detection of activeDetections) {
-    counts[detection.type] = (counts[detection.type] || 0) + 1;
-  }
-
-  // 4) Construct sanitized string by replacing entity spans
-  let sanitized = '';
-  let cursor = 0;
-
-  for (const entity of activeDetections) {
-    sanitized += text.slice(cursor, entity.start);
-
-    let replacement = '';
-    if (mode === SANITIZATION_MODES.FULL_MASK) {
-      replacement = applyFullMask(entity);
-    } else if (mode === SANITIZATION_MODES.PARTIAL_MASK) {
-      replacement = applyPartialMask(entity);
-    } else if (mode === SANITIZATION_MODES.PSEUDONYMIZE) {
-      replacement = pseudonymizer.getPseudonym(entity);
-    } else {
-      replacement = applyFullMask(entity);
+  for (const rowEntry of rowAnalyses) {
+    if (rowEntry.isHeader) {
+      sanitizedRows.push(rowEntry.cells);
+      continue;
     }
 
-    sanitized += replacement;
-    cursor = entity.end;
+    const sanitizedRow = [];
+    for (const cellEntry of rowEntry.cells) {
+      const activePairs = allTypesEnabled
+        ? cellEntry.detections
+        : cellEntry.detections.filter((pair) => enabledTypes.has(pair.cellDetection.type));
+
+      if (activePairs.length === 0) {
+        sanitizedRow.push(cellEntry.value);
+        continue;
+      }
+
+      const cellDetections = [];
+      for (const pair of activePairs) {
+        counts[pair.cellDetection.type] = (counts[pair.cellDetection.type] || 0) + 1;
+        cellDetections.push(pair.cellDetection);
+        allDetections.push(pair.absDetection);
+      }
+
+      sanitizedRow.push(buildSanitizedText(cellEntry.value, cellDetections, mode, pseudonymizer));
+    }
+    sanitizedRows.push(sanitizedRow);
   }
 
-  // Append remaining text
-  sanitized += text.slice(cursor);
+  // Ensure detections are sorted by absolute start offset for sequential highlight rendering
+  allDetections.sort((a, b) => a.start - b.start);
 
   return {
-    original: text,
-    sanitized,
-    detections: activeDetections,
+    original,
+    sanitized: serializeCSV(sanitizedRows),
+    detections: allDetections,
     counts,
-    totalEntities: activeDetections.length,
+    totalEntities: allDetections.length,
     mode,
   };
 }
@@ -101,89 +302,6 @@ export function sanitizeText(text, options = {}) {
  * }}
  */
 export function sanitizeCSV(csvContent, options = {}) {
-  const {
-    mode = SANITIZATION_MODES.FULL_MASK,
-    enabledTypes = new Set(Object.values(ENTITY_TYPES)),
-    pseudonymizer = new Pseudonymizer(),
-    hasHeader = true,
-  } = options;
-
-  if (!csvContent || typeof csvContent !== 'string') {
-    return {
-      original: '',
-      sanitized: '',
-      detections: [],
-      counts: Object.values(ENTITY_TYPES).reduce((acc, t) => ({ ...acc, [t]: 0 }), {}),
-      totalEntities: 0,
-      mode,
-    };
-  }
-
-  const parsedRows = parseCSVWithPositions(csvContent);
-  if (parsedRows.length === 0) {
-    return {
-      original: csvContent,
-      sanitized: '',
-      detections: [],
-      counts: Object.values(ENTITY_TYPES).reduce((acc, t) => ({ ...acc, [t]: 0 }), {}),
-      totalEntities: 0,
-      mode,
-    };
-  }
-
-  const counts = Object.values(ENTITY_TYPES).reduce((acc, t) => ({ ...acc, [t]: 0 }), {});
-  const allDetections = [];
-  const sanitizedRows = [];
-
-  for (let r = 0; r < parsedRows.length; r++) {
-    const row = parsedRows[r];
-
-    // If first row is header and hasHeader is true, keep header untouched and NEVER highlight headers
-    if (r === 0 && hasHeader) {
-      sanitizedRows.push(row.map((cell) => cell.value));
-      continue;
-    }
-
-    const sanitizedRow = [];
-    for (let c = 0; c < row.length; c++) {
-      const cell = row[c];
-      const cellText = cell.value;
-      const result = sanitizeText(cellText, { mode, enabledTypes, pseudonymizer });
-
-      for (const d of result.detections) {
-        counts[d.type] = (counts[d.type] || 0) + 1;
-
-        // Map character offset in cellText to absolute character offset in raw csvContent
-        const quotesBefore = (cellText.slice(0, d.start).match(/"/g) || []).length;
-        const absStart = cell.contentStart + d.start + quotesBefore;
-        const quotesInside = (cellText.slice(d.start, d.end).match(/"/g) || []).length;
-        const absEnd = absStart + (d.end - d.start) + quotesInside;
-
-        allDetections.push({
-          ...d,
-          start: absStart,
-          end: absEnd,
-          row: r,
-          col: c,
-        });
-      }
-
-      sanitizedRow.push(result.sanitized);
-    }
-    sanitizedRows.push(sanitizedRow);
-  }
-
-  // Ensure detections are sorted by absolute start offset for sequential highlight rendering
-  allDetections.sort((a, b) => a.start - b.start);
-
-  const sanitized = serializeCSV(sanitizedRows);
-
-  return {
-    original: csvContent,
-    sanitized,
-    detections: allDetections,
-    counts,
-    totalEntities: allDetections.length,
-    mode,
-  };
+  const { hasHeader = true } = options;
+  return redactCSVAnalysis(analyzeCSV(csvContent, hasHeader), options);
 }

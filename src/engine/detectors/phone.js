@@ -46,18 +46,10 @@ export function validatePhone(raw, fullText = '', startIndex = 0, endIndex = 0) 
   // Reject repeating uniform digits like 0000000 or 9999999
   if (/^(\d)\1+$/.test(digits)) return false;
 
-  // Reject 12-digit numbers without '+' (these are Aadhaar format, not phone format)
-  if (!trimmed.startsWith('+')) {
-    if (digits.length === 12) {
-      return false;
-    }
-  }
-
-  // Reject 13 to 19 digit numbers without '+' (these are Credit Card format, not phone format)
-  if (!trimmed.startsWith('+')) {
-    if (digits.length >= 13 && digits.length <= 19) {
-      return false;
-    }
+  // Without international '+' prefix, reject digit counts that belong to other PII types:
+  // 12 digits -> Aadhaar format; 13-19 digits -> Credit Card format
+  if (!trimmed.startsWith('+') && digits.length >= 12) {
+    return false;
   }
 
   return true;
@@ -97,9 +89,11 @@ export function detectPhones(text) {
     let endOffset = 0;
 
     // Strip trailing punctuation often caught at sentence boundaries
-    while (rawValue.length > 0 && /[.,;:!?)\]}>]$/.test(rawValue)) {
-      rawValue = rawValue.slice(0, -1);
+    while (endOffset < rawValue.length && /[.,;:!?)\]}>]/.test(rawValue[rawValue.length - 1 - endOffset])) {
       endOffset++;
+    }
+    if (endOffset > 0) {
+      rawValue = rawValue.slice(0, rawValue.length - endOffset);
     }
 
     const matchStart = match.index;

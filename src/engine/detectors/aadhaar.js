@@ -49,10 +49,10 @@ export function validateVerhoeff(digits) {
   if (clean.length !== 12) return false;
 
   let c = 0;
-  // Process right-to-left
-  const reversed = clean.split('').reverse().map(Number);
-  for (let i = 0; i < reversed.length; i++) {
-    c = VERHOEFF_D[c][VERHOEFF_P[i % 8][reversed[i]]];
+  // Process right-to-left without allocating intermediate arrays
+  for (let i = 0; i < 12; i++) {
+    const digit = clean.charCodeAt(11 - i) - 48;
+    c = VERHOEFF_D[c][VERHOEFF_P[i % 8][digit]];
   }
 
   return c === 0;
@@ -69,9 +69,9 @@ export function generateVerhoeff(elevenDigits) {
   if (clean.length !== 11) throw new Error('Input must be exactly 11 digits');
 
   let c = 0;
-  const reversed = clean.split('').reverse().map(Number);
-  for (let i = 0; i < reversed.length; i++) {
-    c = VERHOEFF_D[c][VERHOEFF_P[(i + 1) % 8][reversed[i]]];
+  for (let i = 0; i < 11; i++) {
+    const digit = clean.charCodeAt(10 - i) - 48;
+    c = VERHOEFF_D[c][VERHOEFF_P[(i + 1) % 8][digit]];
   }
   const checkDigit = VERHOEFF_INV[c];
   return clean + checkDigit;
